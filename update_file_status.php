@@ -1,51 +1,15 @@
 <?php
-// ============================================================
-// فایل: update_file_status.php
-// بروزرسانی خودکار وضعیت فایل‌ها
-// ============================================================
-
 session_start();
-require_once 'db_connect.php';
-
-// فقط از طریق AJAX قابل دسترسی
-if (empty($_SERVER['HTTP_X_REQUESTED_WITH']) || 
-    strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) != 'xmlhttprequest') {
-    header('HTTP/1.0 403 Forbidden');
-    exit();
+require_once __DIR__.'/db_connect.php';
+if (empty($_SESSION['admin_id']) && empty($_SESSION['student_id'])) {
+    http_response_code(403);
+    exit;
 }
-
-$conn = get_db_connection();
-$now = date('Y-m-d H:i:s');
-$updated = false;
-
-// فایل‌های در انتظاری که زمانشان رسیده
-$stmt = $conn->prepare("
-    UPDATE exam_files 
-    SET status = 'active',
-        updated_at = NOW()
-    WHERE status = 'pending' 
-    AND download_schedule IS NOT NULL 
-    AND download_schedule <= ?
-");
-$stmt->bind_param("s", $now);
-$stmt->execute();
-$updated = $updated || ($stmt->affected_rows > 0);
-$stmt->close();
-
-// فایل‌های فعالی که زمانشان گذشته
-$stmt = $conn->prepare("
-    UPDATE exam_files 
-    SET status = 'expired',
-        updated_at = NOW()
-    WHERE status = 'active'
-    AND download_end_date IS NOT NULL 
-    AND download_end_date < ?
-");
-$stmt->bind_param("s", $now);
-$stmt->execute();
-$updated = $updated || ($stmt->affected_rows > 0);
-$stmt->close();
-
-// $conn->close();
-
-echo json_encode(['updated' => $updated]);
+// Time windows affect visibility without overwriting the administrator's activation flag.
+$visible=get_db_connection()->pdo()->query('SELECT id FROM exam_files WHERE is_active=1
+    AND (download_schedule IS NULL OR download_schedule<=NOW())
+    AND (download_end_date IS NULL OR download_end_date>=NOW()) ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
+$updated=isset($_SESSION['visible_files']) && $_SESSION['visible_files']!==$visible;
+$_SESSION['visible_files']=$visible;
+header('Content-Type: application/json');
+echo json_encode(['updated'=>$updated]);

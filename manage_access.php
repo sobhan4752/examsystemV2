@@ -45,7 +45,7 @@ if (isset($_POST['confirm_access'])) {
     foreach ($_POST['access'] as $user_id => $pages) {
         foreach ($pages as $page => $allowed) {
             $allowed = intval($allowed);
-            $stmt = $conn->prepare("INSERT INTO access_controls (user_id, page, allowed) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE allowed = ?");
+            $stmt = $conn->prepare("INSERT INTO access_controls (user_id, page, allowed) VALUES (?, ?, ?) ON CONFLICT(user_id,page) DO UPDATE SET allowed = ?");
             $stmt->bind_param("isii", $user_id, $page, $allowed, $allowed);
             $stmt->execute();
             log_activity($_SESSION['admin_id'], "Updated access", "User: $user_id, Page: $page, Allowed: $allowed");

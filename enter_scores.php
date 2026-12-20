@@ -58,9 +58,9 @@ $exams_result = $conn->query("SELECT * FROM exams WHERE status = 'active' ORDER 
 // دریافت دروس مربوط به آزمون انتخاب شده
 if ($selected_exam_id) {
     $lessons_result = $conn->query("
-        SELECT l.* 
+        SELECT l.id,l.name,el.questions AS total_questions,el.weight AS coefficient
         FROM lessons l 
-        JOIN exam_lessons el ON l.id = el.lesson_id 
+        JOIN exam_subjects el ON l.id = el.lesson_id
         WHERE el.exam_id = $selected_exam_id 
         ORDER BY l.name
     ");
@@ -79,76 +79,40 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['submit_scores'])) {
     $errors = [];
     $success = false;
 
-    // بررسی وجود آرایه‌های نمرات
-    if (!isset($_POST['correct']) || !isset($_POST['wrong'])) {
-        $errors[] = "لطفاً نمرات تمام دروس را وارد کنید.";
-    } else {
-        $has_valid_data = false;
-        
-        foreach ($_POST['correct'] as $lesson_id => $correct) {
-            $correct = intval($correct);
-            $wrong = intval($_POST['wrong'][$lesson_id]);
-            
-            // اگر هر دو صفر باشند، از این درس صرف نظر کن
-            if ($correct == 0 && $wrong == 0) {
-                continue;
-            }
-            
-            $has_valid_data = true;
-            
-            $lesson_query = $conn->prepare("SELECT name, total_questions FROM lessons WHERE id = ?");
-            $lesson_query->bind_param("i", $lesson_id);
-            $lesson_query->execute();
-            $lesson_query->bind_result($lesson_name, $total);
-            
-            if (!$lesson_query->fetch()) {
-                $lesson_query->close();
-                continue;
-            }
-            $lesson_query->close();
-
-            $unanswered = $total - $correct - $wrong;
-            
-            if ($unanswered < 0 || $correct < 0 || $wrong < 0 || ($correct + $wrong) > $total) {
-                $errors[] = "خطا در درس " . htmlspecialchars($lesson_name) . ": مجموع صحیح و غلط نمی‌تواند بیش از $total باشد.";
-                continue;
-            }
-            
-            // محاسبه درصد
-            $percent = ($total > 0) ? (($correct - ($wrong / 3)) / $total) * 100 : 0;
-            $percent = round($percent, 2);
-            
-            // دریافت ضریب درس
-            $coefficient_query = $conn->prepare("SELECT coefficient FROM lessons WHERE id = ?");
-            $coefficient_query->bind_param("i", $lesson_id);
-            $coefficient_query->execute();
-            $coefficient_query->bind_result($coefficient);
-            $coefficient_query->fetch();
-            $coefficient_query->close();
-            
-            $coefficient = $coefficient ?? 1;
-            
-            // محاسبه تراز با ضریب
-            $traz = calculate_traz_with_coefficient($percent, $coefficient);
-            $traz = round($traz, 0);
-
-            $stmt = $conn->prepare("INSERT INTO scores (user_id, exam_id, lesson_id, correct, wrong, unanswered, percent, traz) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE correct = VALUES(correct), wrong = VALUES(wrong), unanswered = VALUES(unanswered), percent = VALUES(percent), traz = VALUES(traz)");
-            $stmt->bind_param("iiiiiddd", $user_id, $exam_id, $lesson_id, $correct, $wrong, $unanswered, $percent, $traz);
-            
-            if (!$stmt->execute()) {
-                $errors[] = "خطا در ذخیره نمرات درس " . htmlspecialchars($lesson_name) . ".";
-            }
-            $stmt->close();
+    $db = $conn->pdo();
+    $expected = $db->prepare("SELECT es.lesson_id,es.questions FROM exam_subjects es
+        JOIN exams e ON e.id=es.exam_id WHERE es.exam_id=? AND e.status='active'");
+    $expected->execute([$exam_id]);
+    $lessons = $expected->fetchAll(PDO::FETCH_KEY_PAIR);
+    $batch = [];
+    if (!$lessons) $errors[] = 'آزمون فعال نیست یا درسی ندارد.';
+    foreach ($lessons as $lesson_id=>$total) {
+        $correct = filter_var($_POST['correct'][$lesson_id] ?? '', FILTER_VALIDATE_INT);
+        $wrong = filter_var($_POST['wrong'][$lesson_id] ?? '', FILTER_VALIDATE_INT);
+        if ($correct === false || $wrong === false || min($correct,$wrong)<0 || $correct+$wrong>$total) {
+            $errors[] = 'برای همهٔ دروس تعداد صحیح و غلط معتبر وارد کنید. برای درس بدون پاسخ دو صفر ثبت کنید.';
+            break;
         }
-        
-        if (!$has_valid_data) {
-            $errors[] = "لطفاً حداقل برای یک درس نمرات را وارد کنید.";
-        } elseif (empty($errors)) {
-            $success = true;
+        $percent = round(100*(3*$correct-$wrong)/(3*$total),2);
+        $batch[] = [$user_id,$exam_id,$lesson_id,$correct,$wrong,$total-$correct-$wrong,$percent];
+    }
+    if (!$errors) {
+        $db->beginTransaction();
+        try {
+            $stmt = $db->prepare("INSERT INTO scores(user_id,exam_id,lesson_id,correct,wrong,unanswered,percent)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,exam_id,lesson_id) DO UPDATE SET
+                correct=excluded.correct,wrong=excluded.wrong,unanswered=excluded.unanswered,
+                percent=excluded.percent,approved=0,entered_at=NOW()");
+            foreach ($batch as $row) $stmt->execute($row);
             log_activity($user_id, "Entered scores", "Exam: $exam_id");
+            $db->commit();
+            $success = true;
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            $errors[] = 'ثبت پاسخ‌ها کامل نشد. دوباره تلاش کنید.';
         }
     }
-    
+
     if ($success) {
         echo "<script>
             alert('نمرات با موفقیت ارسال شد. منتظر تأیید مدیر باشید.');
@@ -255,7 +219,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['submit_scores'])) {
                                 <?php if ($lessons_result->num_rows > 0): ?>
                                     <div class="alert alert-info mb-4">
                                         <i class="bi bi-info-circle"></i>
-                                        لطفاً نمرات هر درس را وارد کنید. فیلد "نزده" به صورت خودکار محاسبه می‌شود.
+                                        لطفاً نمرات هر درس را وارد کنید. برای درس بدون پاسخ، صحیح و غلط را صفر بگذارید.
                                     </div>
                                     
                                     <?php $lessons_result->data_seek(0); while ($lesson = $lessons_result->fetch_assoc()): ?>
@@ -272,7 +236,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['submit_scores'])) {
                                             <div class="row g-3">
                                                 <div class="col-md-4">
                                                     <label class="form-label">تعداد صحیح</label>
-                                                    <input type="number" name="correct[<?php echo $lesson['id']; ?>]" min="0" 
+                                                    <input required type="number" name="correct[<?php echo $lesson['id']; ?>]" min="0"
                                                            max="<?php echo $lesson['total_questions']; ?>" 
                                                            class="form-control correct-input" placeholder="0" 
                                                            oninput="calculateForLesson(<?php echo $lesson['id']; ?>)">
@@ -280,7 +244,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['submit_scores'])) {
                                                 </div>
                                                 <div class="col-md-4">
                                                     <label class="form-label">تعداد غلط</label>
-                                                    <input type="number" name="wrong[<?php echo $lesson['id']; ?>]" min="0" 
+                                                    <input required type="number" name="wrong[<?php echo $lesson['id']; ?>]" min="0"
                                                            max="<?php echo $lesson['total_questions']; ?>" 
                                                            class="form-control wrong-input" placeholder="0" 
                                                            oninput="calculateForLesson(<?php echo $lesson['id']; ?>)">
@@ -358,6 +322,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['submit_scores'])) {
 
         function updateSubmitButton() {
             const submitButton = document.getElementById('submitButton');
+            if (!submitButton) return;
             const selectedExam = document.getElementById('exam').value;
             const hasLessons = document.querySelectorAll('.lesson-row').length > 0;
             
@@ -381,27 +346,19 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['submit_scores'])) {
             }
             
             let hasError = false;
-            let hasData = false;
+
             
             document.querySelectorAll('[data-lesson-id]').forEach(lesson => {
                 const lessonId = lesson.dataset.lessonId;
                 const correct = parseInt(document.querySelector(`input[name="correct[${lessonId}]"]`).value) || 0;
                 const wrong = parseInt(document.querySelector(`input[name="wrong[${lessonId}]"]`).value) || 0;
                 
-                if (correct > 0 || wrong > 0) {
-                    hasData = true;
-                }
+
                 
                 if (correct + wrong > parseInt(lesson.dataset.total)) {
                     hasError = true;
                 }
             });
-            
-            if (!hasData) {
-                alert('لطفاً حداقل برای یک درس نمرات را وارد کنید.');
-                e.preventDefault();
-                return;
-            }
             
             if (hasError) {
                 alert('لطفاً خطاهای ورودی را اصلاح کنید.');

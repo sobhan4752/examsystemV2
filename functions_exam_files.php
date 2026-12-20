@@ -106,8 +106,7 @@ if (!function_exists('cleanup_old_files')) {
         $stmt = $conn->prepare("
             SELECT id, file_path 
             FROM exam_files 
-            WHERE created_at < ? 
-            AND status = 'expired'
+            WHERE download_end_date IS NOT NULL AND download_end_date < ?
         ");
         $stmt->bind_param("s", $cutoff_date);
         $stmt->execute();

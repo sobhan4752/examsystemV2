@@ -140,11 +140,11 @@ $homeworks_query = "
     SELECT 
         h.*,
         u.name as teacher_name,
-        TIMESTAMPDIFF(HOUR, NOW(), h.deadline) as hours_remaining,
+        CAST((strftime('%s', h.deadline) - strftime('%s', NOW())) / 3600 AS INTEGER) as hours_remaining,
         CASE 
             WHEN h.deadline < NOW() THEN 'expired'
             WHEN h.grade IS NOT NULL THEN 'graded'
-            WHEN TIMESTAMPDIFF(HOUR, NOW(), h.deadline) <= 24 THEN 'urgent'
+            WHEN CAST((strftime('%s', h.deadline) - strftime('%s', NOW())) / 3600 AS INTEGER) <= 24 THEN 'urgent'
             ELSE 'active'
         END as status_label
     FROM homeworks h

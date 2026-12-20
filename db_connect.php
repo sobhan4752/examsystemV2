@@ -1,27 +1,15 @@
 <?php
-// File: db_connect.php
-// نسخه اصلاح‌شده برای جلوگیری از Too many connections
+require_once __DIR__.'/database/sqlite.php';
+date_default_timezone_set('Asia/Tehran');
 
-// بررسی اگر توابع قبلاً تعریف نشده باشند
 if (!function_exists('get_db_connection')) {
-    function get_db_connection() {
-        // اتصال استاتیک: در طول یک اجرای PHP فقط یک بار اتصال ایجاد می‌شود
-        static $conn = null;
-        if ($conn === null) {
-            mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
-            $servername = "localhost";
-            $username = "xsmdyryt_fa3";
-            $password = "F]T[TJyWpWqdeXES";
-            $dbname = "xsmdyryt_fa6";
-
-            $conn = new mysqli($servername, $username, $password, $dbname);
-            $conn->set_charset("utf8mb4");
-        }
-        return $conn;
-    }
+function get_db_connection(): ExamSQLite {
+    static $conn;
+    $path = getenv('EXAM_SQLITE_PATH') ?: dirname(__DIR__).'/exam-private/exams.sqlite';
+    return $conn ??= new ExamSQLite($path);
 }
 
-// ---------- سایر توابع کمکی (بدون فراخوانی close) ----------
+}
 
 if (!function_exists('gregorian_to_jalali')) {
     function gregorian_to_jalali($gy, $gm, $gd) {
@@ -109,28 +97,6 @@ if (!function_exists('validate_csrf_token')) {
     }
 }
 
-if (!function_exists('calculate_traz_with_coefficient')) {
-    function calculate_traz_with_coefficient($percent, $coefficient) {
-        $base_traz = $percent * 100;
-        $weighted_traz = $base_traz * $coefficient;
-        return max(0, min(10000, $weighted_traz));
-    }
-}
-
-if (!function_exists('calculate_overall_traz')) {
-    function calculate_overall_traz($scores) {
-        if (empty($scores)) return 0;
-        $total_weighted_traz = 0;
-        $total_coefficient = 0;
-        foreach ($scores as $score) {
-            $total_weighted_traz += $score['traz'];
-            $total_coefficient += $score['coefficient'];
-        }
-        return $total_coefficient > 0 ? round($total_weighted_traz / $total_coefficient, 0) : 0;
-    }
-}
-
-// سیستم پیام‌رسانی
 if (!function_exists('send_message')) {
     function send_message($sender_id, $receiver_id, $subject, $message) {
         $conn = get_db_connection();
@@ -142,36 +108,12 @@ if (!function_exists('send_message')) {
     }
 }
 
-if (!function_exists('get_user_messages')) {
-    function get_user_messages($user_id, $limit = 50) {
-        $conn = get_db_connection();
-        $stmt = $conn->prepare("
-            SELECT m.*, u_sender.name as sender_name, u_receiver.name as receiver_name
-            FROM messages m
-            LEFT JOIN users u_sender ON m.sender_id = u_sender.id
-            LEFT JOIN users u_receiver ON m.receiver_id = u_receiver.id
-            WHERE m.sender_id = ? OR m.receiver_id = ?
-            ORDER BY m.created_at DESC
-            LIMIT ?
-        ");
-        $stmt->bind_param("iii", $user_id, $user_id, $limit);
-        $stmt->execute();
-        $result = $stmt->get_result();
-        $messages = [];
-        while ($row = $result->fetch_assoc()) {
-            $messages[] = $row;
-        }
-        $stmt->close();
-        return $messages;
-    }
-}
-
 if (!function_exists('mark_message_as_read')) {
-    function mark_message_as_read($message_id) {
+    function mark_message_as_read($message_id, $receiver_id) {
         $conn = get_db_connection();
-        $stmt = $conn->prepare("UPDATE messages SET is_read = TRUE WHERE id = ?");
-        $stmt->bind_param("i", $message_id);
-        $result = $stmt->execute();
+        $stmt = $conn->prepare("UPDATE messages SET is_read = TRUE WHERE id = ? AND receiver_id = ? AND receiver_hidden = 0 AND is_read = 0");
+        $stmt->bind_param("ii", $message_id, $receiver_id);
+        $result = $stmt->execute() && $stmt->affected_rows === 1;
         $stmt->close();
         return $result;
     }
@@ -180,7 +122,7 @@ if (!function_exists('mark_message_as_read')) {
 if (!function_exists('count_unread_messages')) {
     function count_unread_messages($user_id) {
         $conn = get_db_connection();
-        $stmt = $conn->prepare("SELECT COUNT(*) as unread_count FROM messages WHERE receiver_id = ? AND is_read = FALSE");
+        $stmt = $conn->prepare("SELECT COUNT(*) as unread_count FROM messages WHERE receiver_id = ? AND receiver_hidden = 0 AND is_read = FALSE");
         $stmt->bind_param("i", $user_id);
         $stmt->execute();
         $result = $stmt->get_result();
@@ -383,221 +325,3 @@ if (!function_exists('persian_to_english')) {
 }
 
 // پشتیبان‌گیری
-if (!function_exists('create_database_backup')) {
-    function create_database_backup($tables = '*') {
-        $conn = get_db_connection();
-        $return = '';
-        $return .= "-- --------------------------------------------------------\n";
-        $return .= "-- پشتیبان گیری از سیستم آزمون دبیرستان فرهنگ جیرفت\n";
-        $return .= "-- تاریخ ایجاد: " . date('Y/m/d H:i:s') . "\n";
-        $return .= "-- --------------------------------------------------------\n\n";
-        $return .= "SET FOREIGN_KEY_CHECKS=0;\n";
-        $return .= "SET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\n";
-        $return .= "SET AUTOCOMMIT = 0;\n";
-        $return .= "START TRANSACTION;\n";
-        $return .= "SET time_zone = \"+00:00\";\n\n";
-        
-        if ($tables == '*') {
-            $tables = array();
-            $result = $conn->query("SHOW TABLES");
-            while ($row = $result->fetch_row()) {
-                $tables[] = $row[0];
-            }
-        } else {
-            $tables = is_array($tables) ? $tables : explode(',', $tables);
-        }
-        
-        foreach ($tables as $table) {
-            $result = $conn->query("SHOW CREATE TABLE `$table`");
-            $row = $result->fetch_row();
-            $return .= "\n-- --------------------------------------------------------\n\n";
-            $return .= "--\n-- ساختار جدول `$table`\n--\n\n";
-            $return .= "DROP TABLE IF EXISTS `$table`;\n";
-            $return .= $row[1] . ";\n\n";
-            
-            $result = $conn->query("SELECT * FROM `$table`");
-            $num_fields = $result->field_count;
-            if ($result->num_rows > 0) {
-                $return .= "--\n-- دیتای جدول `$table`\n--\n\n";
-                while ($row = $result->fetch_row()) {
-                    $return .= "INSERT INTO `$table` VALUES(";
-                    for ($j = 0; $j < $num_fields; $j++) {
-                        if (isset($row[$j])) {
-                            $row[$j] = addslashes($row[$j]);
-                            $row[$j] = str_replace("\n", "\\n", $row[$j]);
-                            $row[$j] = str_replace("\r", "\\r", $row[$j]);
-                            $return .= '"' . $row[$j] . '"';
-                        } else {
-                            $return .= 'NULL';
-                        }
-                        if ($j < ($num_fields - 1)) $return .= ',';
-                    }
-                    $return .= ");\n";
-                }
-                $return .= "\n";
-            }
-        }
-        $return .= "SET FOREIGN_KEY_CHECKS=1;\n";
-        $return .= "COMMIT;\n";
-        return $return;
-    }
-}
-
-if (!function_exists('backup_database_to_file')) {
-    function backup_database_to_file() {
-        $backup_dir = 'backups/';
-        if (!is_dir($backup_dir)) mkdir($backup_dir, 0755, true);
-        $filename = 'backup_' . date('Y-m-d_H-i-s') . '.sql';
-        $filepath = $backup_dir . $filename;
-        $backup_content = create_database_backup();
-        if (file_put_contents($filepath, $backup_content) !== false) {
-            if (class_exists('ZipArchive')) {
-                $zip = new ZipArchive();
-                $zip_filename = $backup_dir . 'backup_' . date('Y-m-d_H-i-s') . '.zip';
-                if ($zip->open($zip_filename, ZipArchive::CREATE) === TRUE) {
-                    $zip->addFile($filepath, $filename);
-                    $zip->close();
-                    unlink($filepath);
-                    return ['success' => true, 'filename' => basename($zip_filename), 'filepath' => $zip_filename, 'size' => filesize($zip_filename), 'message' => 'پشتیبان با موفقیت ایجاد و فشرده شد.'];
-                }
-            }
-            return ['success' => true, 'filename' => $filename, 'filepath' => $filepath, 'size' => filesize($filepath), 'message' => 'پشتیبان با موفقیت ایجاد شد. (فشرده نشد)'];
-        } else {
-            return ['success' => false, 'error' => 'خطا در ایجاد فایل پشتیبان'];
-        }
-    }
-}
-
-if (!function_exists('get_backup_files')) {
-    function get_backup_files() {
-        $backup_dir = 'backups/';
-        $backup_files = [];
-        if (is_dir($backup_dir)) {
-            $files = glob($backup_dir . 'backup_*');
-            foreach ($files as $file) {
-                if (is_file($file)) {
-                    $backup_files[] = ['name' => basename($file), 'path' => $file, 'size' => filesize($file), 'time' => filemtime($file)];
-                }
-            }
-            usort($backup_files, function($a, $b) { return $b['time'] - $a['time']; });
-        }
-        return $backup_files;
-    }
-}
-
-// توابع حذف پیام
-if (!function_exists('delete_message')) {
-    function delete_message($message_id, $user_id) {
-        $conn = get_db_connection();
-        $stmt = $conn->prepare("DELETE FROM messages WHERE id = ? AND (sender_id = ? OR receiver_id = ?)");
-        $stmt->bind_param("iii", $message_id, $user_id, $user_id);
-        $result = $stmt->execute();
-        $stmt->close();
-        return $result;
-    }
-}
-
-if (!function_exists('delete_all_messages_to_student')) {
-    function delete_all_messages_to_student($admin_id, $student_id) {
-        $conn = get_db_connection();
-        $stmt = $conn->prepare("DELETE FROM messages WHERE sender_id = ? AND receiver_id = ?");
-        $stmt->bind_param("ii", $admin_id, $student_id);
-        $result = $stmt->execute();
-        $stmt->close();
-        return $result;
-    }
-}
-
-if (!function_exists('delete_all_messages_from_student')) {
-    function delete_all_messages_from_student($admin_id, $student_id) {
-        $conn = get_db_connection();
-        $stmt = $conn->prepare("DELETE FROM messages WHERE sender_id = ? AND receiver_id = ?");
-        $stmt->bind_param("ii", $student_id, $admin_id);
-        $result = $stmt->execute();
-        $stmt->close();
-        return $result;
-    }
-}
-
-if (!function_exists('delete_bulk_messages')) {
-    function delete_bulk_messages($message_ids, $admin_id) {
-        if (empty($message_ids)) return false;
-        $conn = get_db_connection();
-        $placeholders = implode(',', array_fill(0, count($message_ids), '?'));
-        $types = str_repeat('i', count($message_ids)) . 'ii';
-        $params = $message_ids;
-        $params[] = $admin_id;
-        $params[] = $admin_id;
-        $sql = "DELETE FROM messages WHERE id IN ($placeholders) AND (sender_id = ? OR receiver_id = ?)";
-        $stmt = $conn->prepare($sql);
-        if (!$stmt) {
-            error_log("خطا در آماده‌سازی query: " . $conn->error);
-            return false;
-        }
-        $stmt->bind_param($types, ...$params);
-        $result = $stmt->execute();
-        if (!$result) error_log("خطا در اجرای query: " . $stmt->error);
-        $stmt->close();
-        return $result;
-    }
-}
-
-if (!function_exists('get_user_messages_with_filter')) {
-    function get_user_messages_with_filter($user_id, $student_id = null, $limit = 100) {
-        $conn = get_db_connection();
-        $query = "
-            SELECT m.*, u_sender.name as sender_name, u_receiver.name as receiver_name
-            FROM messages m
-            LEFT JOIN users u_sender ON m.sender_id = u_sender.id
-            LEFT JOIN users u_receiver ON m.receiver_id = u_receiver.id
-            WHERE (m.sender_id = ? OR m.receiver_id = ?)
-        ";
-        $params = [$user_id, $user_id];
-        $types = "ii";
-        if ($student_id) {
-            $query .= " AND (m.sender_id = ? OR m.receiver_id = ?)";
-            $params[] = $student_id;
-            $params[] = $student_id;
-            $types .= "ii";
-        }
-        $query .= " ORDER BY m.created_at DESC LIMIT ?";
-        $params[] = $limit;
-        $types .= "i";
-        
-        $stmt = $conn->prepare($query);
-        if (!$stmt) {
-            error_log("خطا در آماده‌سازی query: " . $conn->error);
-            return [];
-        }
-        $stmt->bind_param($types, ...$params);
-        $stmt->execute();
-        $result = $stmt->get_result();
-        $messages = [];
-        while ($row = $result->fetch_assoc()) {
-            $messages[] = $row;
-        }
-        $stmt->close();
-        return $messages;
-    }
-}
-
-if (!function_exists('send_message_to_all_students')) {
-    function send_message_to_all_students($admin_id, $subject, $message) {
-        $conn = get_db_connection();
-        $stmt = $conn->prepare("SELECT id FROM users WHERE role = 'student'");
-        $stmt->execute();
-        $result = $stmt->get_result();
-        $success_count = 0;
-        $total_count = 0;
-        while ($student = $result->fetch_assoc()) {
-            $total_count++;
-            $send_stmt = $conn->prepare("INSERT INTO messages (sender_id, receiver_id, subject, message) VALUES (?, ?, ?, ?)");
-            $send_stmt->bind_param("iiss", $admin_id, $student['id'], $subject, $message);
-            if ($send_stmt->execute()) $success_count++;
-            $send_stmt->close();
-        }
-        $stmt->close();
-        return ['success' => $success_count, 'total' => $total_count, 'all_success' => ($success_count === $total_count)];
-    }
-}
-?>

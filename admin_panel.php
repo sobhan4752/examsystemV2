@@ -315,52 +315,6 @@ if (isset($_GET['reject_request'])) {
     exit;
 }
 
-// محاسبه مجدد کارنامه‌ها
-if (isset($_POST['recalculate_all_scores'])) {
-    if (!validate_csrf_token($_POST['csrf_token'])) die("CSRF invalid");
-    
-    $conn = get_db_connection();
-    $updated_count = 0;
-    
-    // دریافت تمام نمرات تأیید شده
-    $scores_query = $conn->query("
-        SELECT s.id, s.correct, s.wrong, s.unanswered, l.total_questions, l.coefficient 
-        FROM scores s 
-        JOIN lessons l ON s.lesson_id = l.id 
-        WHERE s.approved = 1
-    ");
-    
-    while ($score = $scores_query->fetch_assoc()) {
-        // محاسبه درصد
-        $total_questions = $score['total_questions'];
-        $correct = $score['correct'];
-        $wrong = $score['wrong'];
-        
-        $percent = ($total_questions > 0) ? (($correct - ($wrong / 3)) / $total_questions) * 100 : 0;
-        $percent = round($percent, 2);
-        
-        // محاسبه تراز با ضریب
-        $traz = calculate_traz_with_coefficient($percent, $score['coefficient']);
-        $traz = round($traz, 0);
-        
-        // آپدیت در دیتابیس
-        $update_stmt = $conn->prepare("UPDATE scores SET percent = ?, traz = ? WHERE id = ?");
-        $update_stmt->bind_param("ddi", $percent, $traz, $score['id']);
-        if ($update_stmt->execute()) {
-            $updated_count++;
-        }
-        $update_stmt->close();
-    }
-    
-    log_activity($_SESSION['admin_id'], "Recalculated all scores", "Updated: $updated_count scores");
-//     $conn->close();
-    
-    $_SESSION['success'] = "محاسبه مجدد انجام شد. تعداد $updated_count نمره بروزرسانی شد.";
-    header("Location: " . $_SERVER['PHP_SELF'] . "?tab=reports");
-    exit;
-}
-
-
 // دریافت داده‌ها برای نمایش
 $conn = get_db_connection();
 $students = $conn->query("SELECT * FROM users WHERE role = 'student' ORDER BY name");
@@ -1180,7 +1134,7 @@ if (isset($_SESSION['error'])) {
                             <?php
                             $conn = get_db_connection();
                             // بررسی وجود جدول lessons
-                            $table_check = $conn->query("SHOW TABLES LIKE 'lessons'");
+                            $table_check = $conn->query("SELECT name FROM sqlite_master WHERE type='table' AND name='lessons'");
                             if ($table_check->num_rows == 0) {
                                 echo '<div class="alert alert-danger">❌ جدول lessons وجود ندارد! لطفاً سیستم را مجدداً نصب کنید.</div>';
                             } else {
@@ -1243,7 +1197,7 @@ if (isset($_SESSION['error'])) {
                                             <li><strong>ضریب 3.0:</strong> دروس مهم مانند ریاضی</li>
                                             <li><strong>ضریب 2.0:</strong> دروس اصلی مانند علوم، ادبیات</li>
                                             <li><strong>ضریب 1.0:</strong> دروس عمومی</li>
-                                            <li>ضرایب در محاسبه تراز نهایی تأثیر مستقیم دارند</li>
+                                            <li>ضریب پیش‌فرض هنگام افزودن درس به آزمون ثبت می‌شود. ضریب هر آزمون را در کارنامه اجمالی تنظیم کنید.</li>
                                         </ul>
                                     </div>
                                 <?php else: ?>
@@ -1384,18 +1338,9 @@ if (isset($_SESSION['error'])) {
                                 <div class="col-md-6 mb-4">
                                     <div class="card bg-light h-100">
                                         <div class="card-body text-center">
-                                            <h6><i class="bi bi-calculator"></i> محاسبه مجدد کارنامه‌ها</h6>
-                                            <p class="text-muted small">
-                                                تمام نمرات با در نظر گرفتن ضرایب جدید محاسبه می‌شوند
-                                            </p>
-                                            <form method="post">
-                                                <input type="hidden" name="csrf_token" value="<?php echo generate_csrf_token(); ?>">
-                                                <button type="submit" name="recalculate_all_scores" 
-                                                        class="btn btn-warning w-100"
-                                                        onclick="return confirm('آیا از محاسبه مجدد تمام کارنامه‌ها مطمئن هستید؟')">
-                                                    <i class="bi bi-arrow-clockwise"></i> محاسبه مجدد تمام کارنامه‌ها
-                                                </button>
-                                            </form>
+                                            <h6>تنظیمات تراز و کارنامه</h6>
+                                            <p>نتایج هر آزمون هنگام مشاهده از پاسخ‌های تأییدشده محاسبه می‌شوند.</p>
+                                            <a class="btn btn-primary" href="?tab=overview">ضرایب، معدل و مقایسهٔ سه حالت</a>
                                         </div>
                                     </div>
                                 </div>
@@ -1427,26 +1372,26 @@ if (isset($_SESSION['error'])) {
                     </div>
                 </div>
 <div class="tab-pane <?php echo $active_tab == 'backup_restore' ? 'show active' : ''; ?>" id="backup_restore">
-    <?php include 'backup_restore.php'; ?>
+    <?php if ($active_tab === 'backup_restore') include 'backup_restore.php'; ?>
 </div>
 
 <div class="tab-pane <?php echo $active_tab == 'exam_files' ? 'show active' : ''; ?>" id="exam_files">
-    <?php include 'admin_exam_files.php'; ?>
+    <?php if ($active_tab === 'exam_files') include 'admin_exam_files.php'; ?>
 </div>
 
 <div class="tab-pane <?php echo $active_tab == 'exam_participants' ? 'show active' : ''; ?>" id="exam_participants">
-    <?php include 'exam_participants.php'; ?>
+    <?php if ($active_tab === 'exam_participants') include 'exam_participants.php'; ?>
 </div>
 
 <div class="tab-pane <?php echo $active_tab == 'exam_lessons_view' ? 'show active' : ''; ?>" id="exam_lessons_view">
-    <?php include 'exam_lessons_view.php'; ?>
+    <?php if ($active_tab === 'exam_lessons_view') include 'exam_lessons_view.php'; ?>
 </div>
 
 <div class="tab-pane <?php echo $active_tab == 'homework_progress' ? 'show active' : ''; ?>" id="homework_progress">
-    <?php include 'homework_progress.php'; ?>
+    <?php if ($active_tab === 'homework_progress') include 'homework_progress.php'; ?>
 </div>
 <div class="tab-pane <?php echo $active_tab == 'bulk_delete_homeworks' ? 'show active' : ''; ?>" id="bulk_delete_homeworks">
-    <?php include 'admin_bulk_delete_homeworks.php'; ?>
+    <?php if ($active_tab === 'bulk_delete_homeworks') include 'admin_bulk_delete_homeworks.php'; ?>
 </div>
 
                 <!-- بخش کارنامه‌ها -->
@@ -1537,327 +1482,20 @@ if (isset($_SESSION['error'])) {
 
                 <!-- تب تکالیف -->
                 <div class="tab-pane <?php echo $active_tab == 'homework' ? 'show active' : ''; ?>" id="homework">
-                    <?php include 'admin_homework.php'; ?>
+                    <?php if ($active_tab === 'homework') include 'admin_homework.php'; ?>
                 </div>
 
                 <!-- تب پیام‌ها -->
                 <div class="tab-pane <?php echo $active_tab == 'messages' ? 'show active' : ''; ?>" id="messages">
-                    <?php include 'admin_messages.php'; ?>
+                    <?php if ($active_tab === 'messages') include 'admin_messages.php'; ?>
                 </div>
 
                 <!-- بخش کارنامه اجمالی -->
 <div class="tab-pane <?php echo $active_tab == 'overview' ? 'show active' : ''; ?>" id="overview">
-    <div class="card mb-4 card-hover">
-        <div class="card-header bg-info text-white">
-            <h5 class="mb-0"><i class="bi bi-eye"></i> کارنامه اجمالی (با فرمول جدید تراز)</h5>
-        </div>
-        <div class="card-body">
-            <?php
-            // داده‌های برای گزارش اجمالی
-            $overview_exam_id = isset($_POST['overview_exam_id']) ? intval($_POST['overview_exam_id']) : 0;
-            $overview_data = [];
-            $selected_exam_name = '';
-            $exam_stats = [];
-
-            if ($overview_exam_id) {
-                $conn = get_db_connection();
-                
-                // مرحله 1: محاسبه نمره خام هر دانش‌آموز با اعمال ضرایب
-                $raw_scores_query = $conn->prepare("
-                    SELECT 
-                        s.user_id,
-                        u.name AS student_name,
-                        s.lesson_id,
-                        l.name AS lesson_name,
-                        l.coefficient,
-                        s.correct,
-                        s.wrong,
-                        s.unanswered,
-                        l.total_questions
-                    FROM scores s
-                    JOIN users u ON s.user_id = u.id
-                    JOIN lessons l ON s.lesson_id = l.id
-                    WHERE s.exam_id = ? AND s.approved = 1 AND u.role = 'student'
-                ");
-                $raw_scores_query->bind_param("i", $overview_exam_id);
-                $raw_scores_query->execute();
-                $raw_scores_result = $raw_scores_query->get_result();
-
-                // ذخیره نمرات خام دانش‌آموزان
-                $students_data = [];
-                $weighted_scores = [];
-
-                while ($row = $raw_scores_result->fetch_assoc()) {
-                    $user_id = $row['user_id'];
-                    
-                    if (!isset($students_data[$user_id])) {
-                        $students_data[$user_id] = [
-                            'name' => $row['student_name'],
-                            'lessons' => [],
-                            'weighted_total_score' => 0
-                        ];
-                    }
-
-                    // محاسبه نمره خام برای هر درس: (صحیح × 3) - (غلط)
-                    $raw_score = ($row['correct'] * 3) - $row['wrong'];
-                    
-                    // ذخیره اطلاعات درس
-                    $students_data[$user_id]['lessons'][$row['lesson_id']] = [
-                        'name' => $row['lesson_name'],
-                        'coefficient' => $row['coefficient'],
-                        'raw_score' => $raw_score,
-                        'correct' => $row['correct'],
-                        'wrong' => $row['wrong'],
-                        'unanswered' => $row['unanswered'],
-                        'total_questions' => $row['total_questions'],
-                        'percentage' => $row['total_questions'] > 0 ? (($row['correct'] - ($row['wrong'] / 3)) / $row['total_questions']) * 100 : 0
-                    ];
-
-                    // محاسبه نمره وزنی برای این درس و اضافه کردن به نمره وزنی کل
-                    $weighted_score = $raw_score * $row['coefficient'];
-                    $students_data[$user_id]['weighted_total_score'] += $weighted_score;
-                }
-                $raw_scores_query->close();
-
-                // جمع‌آوری نمرات وزنی کل تمام دانش‌آموزان برای محاسبه پارامترهای کلیدی
-                foreach ($students_data as $user_id => $student) {
-                    $weighted_scores[$user_id] = $student['weighted_total_score'];
-                }
-
-                // مرحله 2: محاسبه پارامترهای کلیدی کل آزمون
-                $n = count($weighted_scores);
-                
-                if ($n > 0) {
-                    // محاسبه میانگین (μ)
-                    $mean = array_sum($weighted_scores) / $n;
-
-                    // محاسبه انحراف معیار (σ)
-                    $variance = 0;
-                    foreach ($weighted_scores as $score) {
-                        $variance += pow($score - $mean, 2);
-                    }
-                    $variance = $variance / $n;
-                    $std_dev = sqrt($variance);
-                } else {
-                    $mean = 0;
-                    $std_dev = 1;
-                }
-
-                // مرحله 3 و 4: محاسبه نمره Z و تراز نهایی برای هر دانش‌آموز
-                $students_overview = [];
-                
-                foreach ($students_data as $user_id => $student) {
-                    $X = $student['weighted_total_score'];
-                    
-                    // محاسبه نمره Z
-                    if ($std_dev > 0) {
-                        $Z = ($X - $mean) / $std_dev;
-                    } else {
-                        $Z = 0;
-                    }
-                    
-                    // تبدیل نمره Z به تراز نهایی: T = (Z × 1000) + 5000
-                    $T = ($Z * 1000) + 5000;
-                    $T = round($T, 0);
-
-                    // ذخیره نتایج
-                    $students_overview[$user_id] = [
-                        'name' => $student['name'],
-                        'overall_traz' => $T,
-                        'weighted_total_score' => $X,
-                        'z_score' => round($Z, 2),
-                        'percentages' => []
-                    ];
-
-                    // ذخیره درصدهای هر درس
-                    foreach ($student['lessons'] as $lesson_id => $lesson_data) {
-                        $students_overview[$user_id]['percentages'][$lesson_id] = round($lesson_data['percentage'], 2);
-                    }
-                }
-
-                // مرتب‌سازی بر اساس تراز کلی (نزولی)
-                uasort($students_overview, function($a, $b) {
-                    return $b['overall_traz'] <=> $a['overall_traz'];
-                });
-
-                $overview_data = $students_overview;
-
-                // ذخیره پارامترهای کلیدی برای نمایش
-                $exam_stats = [
-                    'mean' => round($mean, 2),
-                    'std_dev' => round($std_dev, 2),
-                    'total_students' => $n
-                ];
-
-                // دریافت نام آزمون انتخاب شده
-                $exam_query = $conn->prepare("SELECT name, jalali_date FROM exams WHERE id = ?");
-                $exam_query->bind_param("i", $overview_exam_id);
-                $exam_query->execute();
-                $exam_query->bind_result($name, $jalali_date);
-                if ($exam_query->fetch()) {
-                    $selected_exam_name = $name . ' - ' . $jalali_date;
-                }
-                $exam_query->close();
-//                 $conn->close();
-            }
-            ?>
-
-            <!-- فرم انتخاب آزمون -->
-            <form method="post" class="mb-4">
-                <div class="row g-3">
-                    <div class="col-md-6">
-                        <label for="overview_exam_id" class="form-label">انتخاب آزمون</label>
-                        <select name="overview_exam_id" id="overview_exam_id" class="form-select" required>
-                            <option value="">-- انتخاب کنید --</option>
-                            <?php 
-                            $conn = get_db_connection();
-                            $exams_list = $conn->query("SELECT * FROM exams ORDER BY jalali_date DESC");
-                            while ($exam = $exams_list->fetch_assoc()): 
-                            ?>
-                                <option value="<?php echo $exam['id']; ?>" <?php echo $overview_exam_id == $exam['id'] ? 'selected' : ''; ?>>
-                                    <?php echo htmlspecialchars($exam['name'] . ' - ' . $exam['jalali_date']); ?>
-                                </option>
-                            <?php endwhile; 
-//                             $conn->close();
-                            ?>
-                        </select>
-                    </div>
-                    <div class="col-md-6 d-flex align-items-end">
-                        <button type="submit" class="btn btn-primary">
-                            <i class="bi bi-search"></i> نمایش کارنامه
-                        </button>
-                    </div>
-                </div>
-            </form>
-
-            <?php if ($overview_exam_id && !empty($overview_data)): ?>
-                <!-- نمایش آمار کلی آزمون -->
-                <div class="row mb-4">
-                    <div class="col-md-12">
-                        <div class="card bg-light">
-                            <div class="card-body">
-                                <h6>📊 آمار کلی آزمون: <?php echo htmlspecialchars($selected_exam_name); ?></h6>
-                                <div class="row text-center">
-                                    <div class="col-md-3">
-                                        <small>میانگین نمرات (μ)</small>
-                                        <div class="fw-bold text-primary"><?php echo $exam_stats['mean']; ?></div>
-                                    </div>
-                                    <div class="col-md-3">
-                                        <small>انحراف معیار (σ)</small>
-                                        <div class="fw-bold text-warning"><?php echo $exam_stats['std_dev']; ?></div>
-                                    </div>
-                                    <div class="col-md-3">
-                                        <small>تعداد شرکت‌کنندگان</small>
-                                        <div class="fw-bold text-success"><?php echo $exam_stats['total_students']; ?></div>
-                                    </div>
-                                    <div class="col-md-3">
-                                        <small>دامنه تراز</small>
-                                        <div class="fw-bold text-info">
-                                            <?php 
-                                            $min_traz = min(array_column($overview_data, 'overall_traz'));
-                                            $max_traz = max(array_column($overview_data, 'overall_traz'));
-                                            echo $min_traz . ' - ' . $max_traz;
-                                            ?>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- جدول نتایج -->
-                <div class="table-responsive">
-                    <table class="table table-bordered table-striped">
-                        <thead class="table-dark">
-                            <tr>
-                                <th>رتبه</th>
-                                <th>نام دانش‌آموز</th>
-                                <th>تراز کلی</th>
-                                <th>نمره Z</th>
-                                <th>نمره وزنی</th>
-                                <?php 
-                                $conn = get_db_connection();
-                                $lessons_list = $conn->query("SELECT * FROM lessons ORDER BY name");
-                                while ($lesson = $lessons_list->fetch_assoc()): 
-                                ?>
-                                    <th><?php echo htmlspecialchars($lesson['name']); ?></th>
-                                <?php endwhile; 
-//                                 $conn->close();
-                                ?>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <?php 
-                            $rank = 1;
-                            foreach ($overview_data as $student_id => $student): 
-                            ?>
-                                <tr>
-                                    <td>
-                                        <span class="badge bg-<?php echo $rank <= 3 ? 'success' : 'primary'; ?>">
-                                            <?php echo $rank++; ?>
-                                        </span>
-                                    </td>
-                                    <td><?php echo htmlspecialchars($student['name']); ?></td>
-                                    <td>
-                                        <strong class="text-primary"><?php echo $student['overall_traz']; ?></strong>
-                                    </td>
-                                    <td>
-                                        <small class="text-muted"><?php echo $student['z_score']; ?></small>
-                                    </td>
-                                    <td>
-                                        <small class="text-muted"><?php echo round($student['weighted_total_score'], 2); ?></small>
-                                    </td>
-                                    <?php 
-                                    $conn = get_db_connection();
-                                    $lessons_list = $conn->query("SELECT * FROM lessons ORDER BY name");
-                                    while ($lesson = $lessons_list->fetch_assoc()): 
-                                    ?>
-                                        <td>
-                                            <?php 
-                                            if (isset($student['percentages'][$lesson['id']])) {
-                                                echo round($student['percentages'][$lesson['id']], 2) . '%';
-                                            } else {
-                                                echo '-';
-                                            }
-                                            ?>
-                                        </td>
-                                    <?php endwhile; 
-//                                     $conn->close();
-                                    ?>
-                                </tr>
-                            <?php endforeach; ?>
-                        </tbody>
-                    </table>
-                </div>
-
-                <!-- توضیح فرمول -->
-                <div class="card mt-4 bg-info text-white">
-                    <div class="card-body">
-                        <h6>🧮 فرمول محاسبه تراز:</h6>
-                        <p class="mb-1">نمره خام هر درس = (صحیح × ۳) - (غلط)</p>
-                        <p class="mb-1">نمره وزنی کل = Σ(نمره خام هر درس × ضریب آن درس)</p>
-                        <p class="mb-1">نمره Z = (نمره وزنی دانش‌آموز - μ) ÷ σ</p>
-                        <p class="mb-0">تراز نهایی = (نمره Z × ۱۰۰۰) + ۵۰۰۰</p>
-                    </div>
-                </div>
-
-            <?php elseif ($overview_exam_id): ?>
-                <div class="alert alert-info text-center py-4">
-                    <i class="bi bi-info-circle display-4"></i>
-                    <h5>هیچ داده‌ای برای این آزمون موجود نیست</h5>
-                    <p class="mb-0">لطفاً آزمون دیگری انتخاب کنید یا نتایج را وارد نمایید.</p>
-                </div>
-
-            <?php else: ?>
-                <div class="alert alert-info text-center py-4">
-                    <i class="bi bi-graph-up display-4"></i>
-                    <h5>کارنامه اجمالی</h5>
-                    <p class="mb-0">لطفاً یک آزمون انتخاب کنید تا کارنامه اجمالی نمایش داده شود.</p>
-                </div>
-            <?php endif; ?>
-        </div>
-    </div>
+    <?php if ($active_tab === 'overview') {
+        require_once __DIR__.'/admin_scoring.php';
+        adminScoring();
+    } ?>
 </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
@@ -1947,7 +1585,7 @@ $(document).ready(function() {
                         <p><strong>ضریب فعلی:</strong> <span class="badge bg-primary">${currentCoefficient}</span></p>
                         <p>${message}</p>
                         <div class="alert alert-info mt-2">
-                            <small>📊 ضریب × درصد = تراز درس</small>
+                            <small>📊 ضریب تنها در میانگین وزنی بخش مربوطه اعمال می‌شود.</small>
                         </div>
                        </div>`,
                 icon: 'info',

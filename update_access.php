@@ -18,7 +18,7 @@ $page = filter_input(INPUT_POST, 'page', FILTER_SANITIZE_STRING);
 $allowed = intval($_POST['allowed']);
 
 $conn = get_db_connection();
-$stmt = $conn->prepare("INSERT INTO access_controls (user_id, page, allowed) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE allowed = ?");
+$stmt = $conn->prepare("INSERT INTO access_controls (user_id, page, allowed) VALUES (?, ?, ?) ON CONFLICT(user_id,page) DO UPDATE SET allowed = ?");
 $stmt->bind_param("isii", $user_id, $page, $allowed, $allowed);
 if ($stmt->execute()) {
     log_activity($_SESSION['admin_id'], "Updated access via AJAX", "User: $user_id, Page: $page, Allowed: $allowed");

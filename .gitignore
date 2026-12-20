@@ -1,0 +1,8 @@
+*.sqlite*
+*.db
+*.sql
+!database/schema.sql
+!database/scoring.sql
+.env
+/backups/
+/uploads/

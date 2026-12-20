@@ -35,29 +35,6 @@ if (!function_exists('delete_homework')) {
     }
 }
 
-// تابع بررسی وجود ستون status در جدول homeworks
-function check_status_column_exists() {
-    $conn = get_db_connection();
-    $result = $conn->query("SHOW COLUMNS FROM homeworks LIKE 'status'");
-    $exists = $result->num_rows > 0;
-//     $conn->close();
-    return $exists;
-}
-
-// تابع اضافه کردن ستون status اگر وجود ندارد
-function add_status_column_if_not_exists() {
-    if (!check_status_column_exists()) {
-        $conn = get_db_connection();
-        $conn->query("ALTER TABLE homeworks ADD COLUMN status ENUM('active', 'inactive') DEFAULT 'active'");
-//         $conn->close();
-        return true;
-    }
-    return false;
-}
-
-// اضافه کردن ستون status اگر لازم باشد
-add_status_column_if_not_exists();
-
 if (!function_exists('toggle_homework_status')) {
     function toggle_homework_status($homework_id, $new_status) {
         $conn = get_db_connection();
